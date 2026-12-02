@@ -548,6 +548,10 @@
   });
 
   async function handleFile(file) {
+    if (!file || !file.type.startsWith('image/')) {
+      statusText.textContent = 'Choose a valid image file to continue.';
+      return;
+    }
     dropZone.style.display = 'none';
     workspace.style.display = 'none';
     workspace.classList.remove('is-ready');
@@ -556,22 +560,39 @@
 
     try {
       const origUrl = URL.createObjectURL(file);
-      const origImg = await loadImage(origUrl);
-
-      // ২. হাই-অ্যাকুরেসি ব্যাকগ্রাউন্ড রিমুভাল ('isnet' ফুল-প্রিসিশন মডেল)
-      const blob = await removeBackground(file, {
-        model: 'isnet',
+      const origImgPromise = loadImage(origUrl).finally(() => URL.revokeObjectURL(origUrl));
+      const canUseWebGPU = Boolean(navigator.gpu);
+      const preferredOptions = {
+        model: canUseWebGPU ? 'isnet' : 'isnet_fp16',
+        device: canUseWebGPU ? 'gpu' : 'cpu',
         output: { format: 'image/png', quality: 1.0 },
         progress: (key, current, total) => {
           if (total > 0) {
             const pct = Math.round((current / total) * 100);
-            statusText.textContent = `Processing image: ${pct}%`;
+            const step = key.includes('inference') ? 'Removing background' : 'Preparing AI model';
+            statusText.textContent = `${step}: ${pct}%`;
           }
         }
-      });
+      };
+
+      // Decode the source image while the model downloads and runs.
+      const removalPromise = (async () => {
+        try {
+          return await removeBackground(file, preferredOptions);
+        } catch (error) {
+          if (!canUseWebGPU) throw error;
+          statusText.textContent = 'Switching to compatibility mode…';
+          return removeBackground(file, { ...preferredOptions, model: 'isnet_fp16', device: 'cpu' });
+        }
+      })();
+      const [origImg, blob] = await Promise.all([origImgPromise, removalPromise]);
 
       const fgUrl = URL.createObjectURL(blob);
-      initialCutoutImg = await loadImage(fgUrl);
+      try {
+        initialCutoutImg = await loadImage(fgUrl);
+      } finally {
+        URL.revokeObjectURL(fgUrl);
+      }
 
       // ক্যানভাস সেটআপ
       const w = origImg.naturalWidth;
